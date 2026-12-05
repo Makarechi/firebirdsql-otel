@@ -5,7 +5,7 @@ go 1.27.1
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/XSAM/otelsql v0.42.0
-	github.com/nakagami/firebirdsql v0.9.21
+	github.com/nakagami/firebirdsql v0.9.24
 	go.opentelemetry.io/otel v1.44.0
 	go.opentelemetry.io/otel/metric v1.44.0
 	go.opentelemetry.io/otel/sdk v1.44.0

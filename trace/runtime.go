@@ -21,6 +21,21 @@ type Table = traceparse.Table
 
 const shutdownDrainGrace = 250 * time.Millisecond
 
+// Causes of an unexpected collector end, as reported by Runtime.Wait and
+// SpanRuntime.Wait. Match them with errors.Is; the text is not part of the API.
+// None of them carries connection details.
+var (
+	// ErrStreamEnded reports that Firebird stopped sending the Trace stream.
+	ErrStreamEnded = errors.New("trace: stream ended unexpectedly")
+	// ErrCollectorEnded reports that the span collector stopped without a cause
+	// from the Trace stream.
+	ErrCollectorEnded = errors.New("trace: collector ended unexpectedly")
+	// ErrSessionCleanupTimeout reports that stopping the server session timed out.
+	ErrSessionCleanupTimeout = errors.New("trace: session cleanup timed out")
+	// ErrSessionCleanupFailed reports that the server session could not be stopped.
+	ErrSessionCleanupFailed = errors.New("trace: session cleanup failed")
+)
+
 type Config struct {
 	Address, User, Password, Database string
 	// AuthPlugin selects the Services API authentication plugin. Empty uses
@@ -260,13 +275,13 @@ func (r *Runtime) finish(readErr error) {
 	case <-r.closeDone:
 	case <-cleanupCtx.Done():
 		r.mu.Lock()
-		r.err = errors.Join(r.err, errors.New("trace: session cleanup timed out"))
+		r.err = errors.Join(r.err, ErrSessionCleanupTimeout)
 		r.mu.Unlock()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.stopping {
-		r.err = errors.Join(r.err, errors.New("trace: stream ended unexpectedly"))
+		r.err = errors.Join(r.err, ErrStreamEnded)
 	}
 }
 
@@ -275,7 +290,7 @@ func (r *Runtime) requestClose(ctx context.Context) {
 		go func() {
 			if err := r.session.CloseContext(ctx); err != nil {
 				r.mu.Lock()
-				r.err = errors.Join(r.err, errors.New("trace: session cleanup failed"))
+				r.err = errors.Join(r.err, ErrSessionCleanupFailed)
 				r.mu.Unlock()
 			}
 			close(r.closeDone)

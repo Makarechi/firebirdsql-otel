@@ -39,8 +39,8 @@ func RegisterWithConfig(c Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The pinned driver's registered type only implements Driver.Open. Looking
-	// it up through a temporary empty handle performs no network I/O.
+	// sql.Open never connects: looking the registered driver up through a
+	// temporary empty handle performs no network I/O.
 	raw, err := sql.Open(DriverName, "")
 	if err != nil {
 		return "", err
@@ -88,7 +88,10 @@ func (d *registeredSafeDriver) OpenConnector(dsn string) (driver.Connector, erro
 	// separately for each DSN without mutating the shared telemetry configuration.
 	tel := *d.t
 	tel.spanAttrs = append(connectionAttributes(dsn, tel.c.Connection), tel.c.SpanAttributes...)
-	base := &dsnConnector{d: d.native, dsn: dsn}
+	base, err := nativeConnector(d.native, dsn)
+	if err != nil {
+		return nil, err
+	}
 	return &registeredSafeConnector{safeConnector: &safeConnector{Connector: base, t: &tel}, driver: d}, nil
 }
 

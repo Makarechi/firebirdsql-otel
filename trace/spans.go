@@ -371,7 +371,7 @@ func (s *SpanRuntime) consume(r *Runtime) {
 				err := r.Wait(context.Background())
 				s.mu.Lock()
 				if err == nil && !s.stopping {
-					err = errors.New("trace: collector ended unexpectedly")
+					err = ErrCollectorEnded
 				}
 				s.err = err
 				s.mu.Unlock()

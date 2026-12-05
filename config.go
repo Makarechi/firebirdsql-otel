@@ -47,6 +47,10 @@ type ClientDiagnosticsConfig struct {
 	Filter func(context.Context, Operation) bool
 }
 type Operation struct{ Method, Name, Summary, Procedure string }
+
+// ServerTrace correlates client operations with a server Trace collector.
+// Register is called only for an operation whose parent span is valid and
+// sampled; an operation without a parent span never runs a marker query.
 type ServerTrace interface {
 	Register(trace.SpanContext) string
 	Bind(string, trace.SpanContext)

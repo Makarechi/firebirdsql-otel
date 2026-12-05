@@ -100,9 +100,25 @@ if err != nil { return err }
 // Pass driverName to your existing database constructor. It still owns the pool.
 ```
 
-The Trace collector makes its own Services API connection. For a Firebird server
-whose SQL DSN uses `auth_plugin_name=Legacy_Auth&wire_crypt=false`, pass matching
-settings when starting the collector:
+The Trace collector makes its own Services API connection. `fbtrace.ConfigFromDSN`
+derives it from the traced pool's SQL DSN with the driver's own rules: host and
+port, the database name exactly as the driver sends it (aliases are kept, because
+the Trace filter must match the name the pool connects with), credentials,
+`auth_plugin_name` and `wire_crypt`. It rejects `auth_plugin_list`,
+`wire_crypt_plugin` and `wire_crypt=required`, which the Services API connection
+cannot enforce, instead of opening a weaker second connection:
+
+```go
+collector, err := fbtrace.ConfigFromDSN(sqlDSN)
+if err != nil { return err } // never contains the DSN
+collector.Name = "billing-primary-diagnostics"
+// Optionally trace with a dedicated account (needs TRACE_ANY_ATTACHMENT):
+// collector.User, collector.Password = diagnosticUser, password
+err = server.Start(startupContext, collector)
+```
+
+To build the configuration by hand for a Firebird server whose SQL DSN uses
+`auth_plugin_name=Legacy_Auth&wire_crypt=false`, pass matching settings:
 
 ```go
 wireCrypt := false
@@ -129,9 +145,13 @@ This opt-in mode runs one extra diagnostic SELECT before an eligible Exec/Query,
 including prepared executions, on the same physical connection. It uses a fixed
 SQL shape, `SELECT 1 FROM RDB$DATABASE`, with a random opaque comment. The token contains
 no trace IDs, business arguments or credentials and is not exported in spans.
-Business SQL and bind values are unchanged. Ordinary mode adds no queries. Filtered
-calls and calls with an unsampled parent do not set a marker; the actual client span's
-sampling decision is checked before server export. Marker failures suppress server
+Business SQL and bind values are unchanged. Ordinary mode adds no queries. Only a
+call whose parent span is valid and sampled sets a marker: filtered calls, calls
+with an unsampled parent and calls without a parent span (for example background
+work under `context.Background()`) do not. A call without a parent starts a root
+client span whose sampling is decided only after the call, so a marker would mostly
+be paid for nothing; start a span around such work to include it. The actual client
+span's sampling decision is still checked before server export. Marker failures suppress server
 correlation and preserve the business operation's result/error. Session and
 transaction variables are untouched; collecting business context-variable values
 is not enabled.
@@ -185,7 +205,22 @@ and start records are never finalized by the idle timer.
 The collector and server-side privacy/lifecycle boundaries below also apply. The
 runtime does not reconnect and pretend that a failed stream stayed complete. Use
 `server.Wait(ctx)` to observe unexpected collector termination; ordinary client
-queries continue and new marker registrations stop after the collector ends.
+queries continue and new marker registrations stop after the collector ends. Match
+its causes with `errors.Is` against `fbtrace.ErrStreamEnded`,
+`fbtrace.ErrCollectorEnded`, `fbtrace.ErrSessionCleanupTimeout` and
+`fbtrace.ErrSessionCleanupFailed`; none of them carries connection details.
+
+### Server-side cost
+
+A running collector keeps one Firebird Trace session open. The session records
+every statement, procedure, function and trigger of each attachment it may see,
+with plans and performance counters and no time threshold, whether or not the
+application samples that call: the marker only selects what is exported, not what
+Firebird writes. Without `TRACE_ANY_ATTACHMENT` that is every attachment of the
+collector's user, including other processes that share the account; every process
+that runs a collector for the same database receives and parses the whole stream
+again. Treat a collector as an on-demand diagnostic for a bounded period and
+measure the server load before leaving it on.
 
 ## Experimental Trace collector
 
@@ -264,7 +299,7 @@ The optional `SpanRuntime` uses a SQL marker for the client parent and retains
 heuristic nesting.
 
 The collector is portable across the platforms supported by the driver. Startup,
-stream reads, server-side stop and connection cleanup use context-aware v0.9.21 APIs.
+stream reads, server-side stop and connection cleanup use the context-aware driver APIs.
 `Shutdown` stops the Trace session, drains final records and releases the service
 connection within the supplied context. Tests cover cancellation, a bounded event
 queue and real Firebird session shutdown. There is no automatic reconnect that
