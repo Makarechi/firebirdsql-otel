@@ -42,11 +42,19 @@ func (c *connState) serverScope(op *operation) {
 	if !op.enabled {
 		return
 	}
+	// The marker costs a round trip on every call it precedes. Only a sampled
+	// parent tells us before the call that its client span will be exported; a
+	// call without a parent starts a root span whose sampling is decided after
+	// the call, so most such markers would be discarded unused.
+	parent := trace.SpanContextFromContext(op.ctx)
+	if !parent.IsValid() || !parent.IsSampled() {
+		return
+	}
 	p, ok := c.raw.(driver.ConnPrepareContext)
 	if !ok {
 		return
 	}
-	token := s.Register(trace.SpanContextFromContext(op.ctx))
+	token := s.Register(parent)
 	if token == "" {
 		return
 	}

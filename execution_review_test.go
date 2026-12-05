@@ -37,14 +37,56 @@ func TestDriverConnectorFactoryRunsOnce(t *testing.T) {
 	if d.calls != 1 {
 		t.Fatal("factory called again")
 	}
-	// Guards the native-only registered driver lookup in OpenWithConfig.
+	// The pinned driver bounds dialing by the connect context only through its
+	// own connector; the instrumented drivers must keep using it.
 	native, err := sql.Open(DriverName, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer native.Close()
-	if _, ok := native.Driver().(driver.DriverContext); ok {
-		t.Fatal("native driver now needs an explicit connector API")
+	if _, ok := native.Driver().(driver.DriverContext); !ok {
+		t.Fatal("pinned native driver no longer provides a context-aware connector")
+	}
+}
+
+type connectContextKey struct{}
+
+type contextDriver struct{ connector *contextConnector }
+
+func (*contextDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("legacy open ignores the connect context")
+}
+func (d *contextDriver) OpenConnector(string) (driver.Connector, error) { return d.connector, nil }
+
+type contextConnector struct{ value any }
+
+func (c *contextConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	c.value = ctx.Value(connectContextKey{})
+	return &mockConn{}, nil
+}
+func (c *contextConnector) Driver() driver.Driver { return &contextDriver{c} }
+
+func TestRegisteredDriverConnectsWithCallerContext(t *testing.T) {
+	tel, err := newTelemetry(SafeConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := &contextDriver{connector: &contextConnector{}}
+	name, err := registerSafeDriver(&registeredSafeDriver{native: native, t: tel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open(name, "user:secret@localhost/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.WithValue(t.Context(), connectContextKey{}, "caller")
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if native.connector.value != "caller" {
+		t.Fatal("connection was opened without the caller's context")
 	}
 }
 

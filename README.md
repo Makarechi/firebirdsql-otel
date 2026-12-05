@@ -49,7 +49,9 @@ the driver of an already-open pool.
   Use `RegisterWithConfig` only when you need overrides such as pool labels or
   specific providers. Existing `Open`/`Register` APIs retain their legacy behavior.
 - [Server diagnostics](docs/diagnostics.md): metadata, MON$, Trace and Profiler.
-  A configured server Trace collector adds plan and procedure spans. Profiling
+  A configured server Trace collector adds plan and procedure spans to sampled
+  calls; its Trace session records all of the account's server activity, so run
+  it on demand ([server-side cost](docs/diagnostics.md#server-side-cost)). Profiling
   requires the separate `Config.Profiler.Enabled` switch, which defaults to
   false even when a Profiler starter is supplied. Ordinary client tracing is
   enabled by default; the application owns the server collector lifecycle.

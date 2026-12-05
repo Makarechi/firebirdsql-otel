@@ -104,6 +104,48 @@ func (t *trackingMarkerTrace) MarkerComplete(string)           { t.completed++ }
 func (t *trackingMarkerTrace) Bind(string, otrace.SpanContext) { t.bound++ }
 func (t *trackingMarkerTrace) Discard(string)                  { t.discarded++ }
 
+// sampledContext carries a valid, sampled parent span: the only parent for
+// which the driver runs a server marker before the business call.
+func sampledContext(ctx context.Context) context.Context {
+	traceID, _ := otrace.TraceIDFromHex("11111111111111111111111111111111")
+	spanID, _ := otrace.SpanIDFromHex("2222222222222222")
+	return otrace.ContextWithSpanContext(ctx, otrace.NewSpanContext(otrace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, TraceFlags: otrace.FlagsSampled,
+	}))
+}
+
+func TestServerMarkerRequiresSampledParent(t *testing.T) {
+	traceID, _ := otrace.TraceIDFromHex("11111111111111111111111111111111")
+	spanID, _ := otrace.SpanIDFromHex("2222222222222222")
+	unsampled := otrace.ContextWithSpanContext(context.Background(), otrace.NewSpanContext(otrace.SpanContextConfig{TraceID: traceID, SpanID: spanID}))
+	for _, test := range []struct {
+		name    string
+		ctx     context.Context
+		markers int
+	}{
+		{"no parent", context.Background(), 0},
+		{"unsampled parent", unsampled, 0},
+		{"sampled parent", sampledContext(context.Background()), 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := SafeConfig()
+			cfg.ServerTrace = &trackingMarkerTrace{}
+			tel, err := newTelemetry(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := &markerConn{}
+			conn := &connState{raw: raw, t: tel}
+			if _, err := conn.ExecContext(test.ctx, "execute procedure P(?)", []driver.NamedValue{{Ordinal: 1, Value: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			if raw.markers != test.markers || raw.businessCalls != 1 {
+				t.Fatalf("markers=%d business calls=%d", raw.markers, raw.businessCalls)
+			}
+		})
+	}
+}
+
 func TestServerMarkersPreserveClientBehavior(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
@@ -180,7 +222,7 @@ func TestServerScopeUsesMarkerCompletionAndDiscardsFailedCalls(t *testing.T) {
 				businessErr = errors.New("business failure")
 			}
 			conn := &connState{raw: &markerConn{businessErr: businessErr}, t: tel}
-			_, err = conn.ExecContext(context.Background(), "execute procedure P(?)", []driver.NamedValue{{Ordinal: 1, Value: 1}})
+			_, err = conn.ExecContext(sampledContext(context.Background()), "execute procedure P(?)", []driver.NamedValue{{Ordinal: 1, Value: 1}})
 			if err != businessErr || server.completed != 1 {
 				t.Fatal("marker completion was not recorded", err, server)
 			}
@@ -209,12 +251,13 @@ func TestServerScopeReusesMarkerAfterErrSkip(t *testing.T) {
 	raw := &markerConn{businessErr: driver.ErrSkip}
 	conn := &connState{raw: raw, t: tel}
 	query := "execute procedure P(?)"
-	if _, err := conn.ExecContext(t.Context(), query, []driver.NamedValue{{Ordinal: 1, Value: 1}}); err != driver.ErrSkip {
+	ctx := sampledContext(t.Context())
+	if _, err := conn.ExecContext(ctx, query, []driver.NamedValue{{Ordinal: 1, Value: 1}}); err != driver.ErrSkip {
 		t.Fatal("fast path did not return ErrSkip", err)
 	}
 	stmt := &fallbackExecStmt{}
 	wrapped := &stmtState{raw: stmt, t: tel, d: tel.describe(query), conn: conn, serverToken: conn.takeFallbackToken(query)}
-	if _, err := wrapped.ExecContext(t.Context(), []driver.NamedValue{{Ordinal: 1, Value: 1}}); err != nil {
+	if _, err := wrapped.ExecContext(ctx, []driver.NamedValue{{Ordinal: 1, Value: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	if raw.markers != 1 || stmt.calls != 1 || server.completed != 1 || server.bound != 1 || server.discarded != 0 {
@@ -242,13 +285,14 @@ func TestServerScopeDiscardsPreservedFallbackMarker(t *testing.T) {
 			raw := &markerConn{businessErr: driver.ErrSkip}
 			conn := &connState{raw: raw, t: tel}
 			query := "execute procedure P(?)"
-			if _, err := conn.ExecContext(t.Context(), query, nil); err != driver.ErrSkip {
+			ctx := sampledContext(t.Context())
+			if _, err := conn.ExecContext(ctx, query, nil); err != driver.ErrSkip {
 				t.Fatal(err)
 			}
 			if mode == "filtered" {
 				stmt := &fallbackExecStmt{}
 				wrapped := &stmtState{raw: stmt, t: tel, d: tel.describe(query), conn: conn, serverToken: conn.takeFallbackToken(query)}
-				if _, err := wrapped.ExecContext(t.Context(), nil); err != nil || stmt.calls != 1 {
+				if _, err := wrapped.ExecContext(ctx, nil); err != nil || stmt.calls != 1 {
 					t.Fatal("filtered fallback changed execution", err, stmt.calls)
 				}
 			} else if mode == "statement_closed" {

@@ -21,7 +21,7 @@ func OpenWithConfig(dsn string, c Config) (*sql.DB, error) {
 	if normalized.Profile == Compatibility {
 		return Open(dsn, compatibilityOptions(normalized)...)
 	}
-	// The pinned native driver has only Driver.Open, so this lookup constructs no connector.
+	// sql.Open never connects; this handle only finds the registered native driver.
 	raw, err := sql.Open(DriverName, dsn)
 	if err != nil {
 		return nil, err
@@ -41,12 +41,7 @@ func OpenWithDriverConfig(d driver.Driver, dsn string, c Config) (*sql.DB, error
 	if d == nil {
 		return nil, errors.New("firebirdotel: nil driver")
 	}
-	var connector driver.Connector
-	if dc, ok := d.(driver.DriverContext); ok {
-		connector, err = dc.OpenConnector(dsn)
-	} else {
-		connector = &dsnConnector{d, dsn}
-	}
+	connector, err := nativeConnector(d, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +140,16 @@ func Raw(conn *sql.Conn, fn func(any) error) error {
 		}
 		return fn(v)
 	})
+}
+
+// nativeConnector prefers the driver's own connector: since v0.9.24 the
+// github.com/nakagami/firebirdsql connector bounds dialing and the handshake by
+// the caller's context. Drivers with only Driver.Open connect without it.
+func nativeConnector(d driver.Driver, dsn string) (driver.Connector, error) {
+	if dc, ok := d.(driver.DriverContext); ok {
+		return dc.OpenConnector(dsn)
+	}
+	return &dsnConnector{d, dsn}, nil
 }
 
 type dsnConnector struct {

@@ -353,10 +353,10 @@ func TestRuntimeReportsSafeStreamAndCleanupErrors(t *testing.T) {
 			<-r.Events()
 			session.closeOnce.Do(func() { close(session.closed) })
 			err = r.Wait(t.Context())
-			if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "stream ended") {
+			if err == nil || strings.Contains(err.Error(), "SECRET") || !errors.Is(err, ErrStreamEnded) {
 				t.Fatal("unsafe or missing stream error", err)
 			}
-			if cleanupFailure && !strings.Contains(err.Error(), "session cleanup failed") {
+			if cleanupFailure && !errors.Is(err, ErrSessionCleanupFailed) {
 				t.Fatal("cleanup failure lost", err)
 			}
 		})
@@ -374,7 +374,7 @@ func TestRuntimeReportsUnexpectedCleanStreamEnd(t *testing.T) {
 	<-r.Events()
 	session.closeOnce.Do(func() { close(session.closed) })
 	err = r.Wait(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "stream ended unexpectedly") {
+	if !errors.Is(err, ErrStreamEnded) {
 		t.Fatal("clean unsolicited stream end was not reported", err)
 	}
 }
